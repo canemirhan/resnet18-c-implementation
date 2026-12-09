@@ -154,9 +154,12 @@ tensor_count:   42
 payload_bytes:  46738848
 ```
 
-## Direct image inference in C
+## Workflow 1: Single image (`data/sample_images`)
 
-After building the executable and exporting the weights:
+Use this workflow to get predictions for one image. It does not calculate
+dataset accuracy or cross-entropy. For a detailed explanation of the native C
+and torchvision preprocessing steps and why their outputs can differ slightly,
+see [PREPROCESSİNG_STEPS.md](./PREPROCESSİNG_STEPS.md). Run C inference with:
 
 ```powershell
 .\resnet18.exe `
@@ -165,30 +168,19 @@ After building the executable and exporting the weights:
   .\scripts\imagenet_classes.txt
 ```
 
-Arguments:
+The arguments are the exported weights, image path, and ImageNet class names
+file, in that order. The executable prints the top-10 predictions and
+probabilities. The C image loader converts the image to RGB, resizes the
+shorter side to 256 pixels, and center-crops to `224x224`.
 
-1. `weights/resnet18.bin`: exported model parameters.
-2. `data/sample_images/images.jfif`: input image.
-3. `scripts/imagenet_classes.txt`: ImageNet class names.
-
-The C image loader:
-
-1. Loads the image with `stb_image`.
-2. Converts it to RGB.
-3. Resizes the shorter side to 256 pixels.
-4. Uses a two-pass antialiased bilinear resize.
-5. Center-crops to `224x224`.
-6. Converts pixels to CHW FP32.
-7. Applies ImageNet normalization:
+It converts pixels to CHW FP32 and applies this ImageNet normalization:
 
 ```text
 mean = [0.485, 0.456, 0.406]
 std  = [0.229, 0.224, 0.225]
 ```
 
-The executable prints the top-10 ImageNet predictions and probabilities.
-
-An optional fourth argument writes the raw C logits:
+To also write the raw C logits, add an output path:
 
 ```powershell
 .\resnet18.exe `
@@ -198,9 +190,8 @@ An optional fourth argument writes the raw C logits:
   .\artifacts\test_outputs\direct_c_logits.bin
 ```
 
-## PyTorch reference inference
-
-Run the reference implementation with the official torchvision preprocessing:
+Run PyTorch inference on the same image with torchvision's validation
+preprocessing:
 
 ```powershell
 python -m pytorch.inference `
@@ -208,7 +199,7 @@ python -m pytorch.inference `
   --output-dir .\artifacts\test_outputs
 ```
 
-The command prints the PyTorch top-10 results and writes:
+It prints the PyTorch top-10 predictions and writes:
 
 ```text
 artifacts/test_outputs/input.pt
@@ -218,7 +209,7 @@ artifacts/test_outputs/pytorch_logits.bin
 artifacts/test_outputs/predictions.json
 ```
 
-## Exact raw-tensor comparison
+### Exact raw-tensor comparison
 
 This is the recommended test for the C model implementation itself. It removes
 image decoder and resize differences by giving both implementations exactly
@@ -270,7 +261,7 @@ The comparison reports:
 The expected FP32 result is a very small logit error, usually around `1e-5`,
 with matching top-1, top-5, and top-10 rankings.
 
-## Compare direct C preprocessing with PyTorch
+### Compare direct C preprocessing with PyTorch
 
 This test runs the image through C preprocessing directly, runs the same image
 through torchvision preprocessing in PyTorch, and compares both model outputs:
@@ -280,13 +271,72 @@ python scripts\compare_direct_image.py `
   .\resnet18.exe `
   .\weights\resnet18.bin `
   .\data\sample_images\images.jfif `
-  .\scripts\imagenet_classes.txt
+  .\scripts\imagenet_classes.txt `
+  --top-k 25
 ```
 
-It reports logits errors, PyTorch and C probabilities for the top-10 classes,
-and top-1/top-5/top-10 agreement. Small differences can remain because Pillow
-and the C implementation may differ in coefficient rounding or intermediate
-integer behavior.
+`--top-k` controls how many ranked classes and probabilities are displayed;
+it defaults to 10 and accepts values from 1 to 1000. For example, use
+`--top-k 50` to compare the top 50. The tool also reports logit errors and
+whether the top-k ranking matches. Small differences can remain because
+Pillow and the C implementation may differ in coefficient rounding or
+intermediate integer behavior.
+
+## Workflow 2: Labeled dataset (`val_data`)
+
+Use this workflow to measure top-1 accuracy, top-5 accuracy, and cross-entropy
+for both C and PyTorch. The evaluator expects this ImageFolder layout:
+
+```text
+val_data/
+  00000/image1.jpg
+  00001/image2.jpg
+  ...
+  00999/imageN.jpg
+```
+
+Folder names are zero-based ImageNet class indices. This repository has 1,000
+class folders with 50 images per class. After building the C executable and
+exporting weights, run a repeatable 100-image sample:
+
+```powershell
+python scripts\evaluate_dataset.py `
+  --data .\val_data `
+  --c-executable .\resnet18.exe `
+  --c-weights .\weights\resnet18.bin `
+  --max-samples 100 `
+  --seed 42 `
+  --batch-size 16 `
+  --device cpu
+```
+
+`--max-samples 100` evaluates 100 randomly selected images. `--seed 42` makes
+that subset repeatable; change the seed to select another subset. A 100-image
+result is a quick check, not a precise full-dataset accuracy estimate.
+
+To evaluate all 50,000 images, omit `--max-samples` and `--seed`:
+
+```powershell
+python scripts\evaluate_dataset.py `
+  --data .\val_data `
+  --c-executable .\resnet18.exe `
+  --c-weights .\weights\resnet18.bin `
+  --batch-size 16 `
+  --device cpu
+```
+
+The script loads the official torchvision ResNet-18 weights for PyTorch and
+the exported binary weights for C. PyTorch uses torchvision's validation
+transform; C uses the repository's native image loader and ImageNet
+preprocessing. The report includes sample count, top-1/top-5/top-10/top-25
+accuracy, and mean cross-entropy in nats per image. C runs on CPU one image at
+a time, so a full-dataset run can take a long time. `--batch-size`,
+`--device`, and `--workers` affect PyTorch only. Small differences between the
+implementations can result from their image preprocessing; use the raw-tensor
+comparison in Workflow 1 to isolate model-output differences.
+
+For a dedicated guide to repeatable subset evaluation, seeds, and batch-size
+behavior, see [VAL_EVALUATION.md](./VAL_EVALUATION.md).
 
 ## C tensor indexing
 

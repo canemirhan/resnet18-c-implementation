@@ -6,3 +6,6 @@ artifacts/**/*.bin
 __pycache__/
 .venv
 .vscode
+val_data/
+val_data_8_per_class/
+val_data_4_per_class/

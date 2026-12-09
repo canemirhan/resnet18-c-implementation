@@ -40,7 +40,15 @@ def main() -> None:
     parser.add_argument("image", type=Path)
     parser.add_argument("classes", type=Path)
     parser.add_argument("--output", type=Path, default=Path("artifacts/test_outputs/direct_c_logits.bin"))
+    parser.add_argument(
+        "--top-k",
+        type=int,
+        default=10,
+        help="number of ranked classes to display (1-1000, default: 10)",
+    )
     args = parser.parse_args()
+    if not 1 <= args.top_k <= 1000:
+        parser.error("--top-k must be between 1 and 1000")
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
     command = [
@@ -50,7 +58,7 @@ def main() -> None:
         str(args.classes),
         str(args.output),
     ]
-    subprocess.run(command, check=True)
+    subprocess.run(command, check=True, stdout=subprocess.DEVNULL)
 
     weights = ResNet18_Weights.IMAGENET1K_V1
     model = ResNet18()
@@ -66,8 +74,8 @@ def main() -> None:
     direct_probabilities = direct.softmax(0)
     reference_top5 = reference.topk(5).indices.tolist()
     direct_top5 = direct.topk(5).indices.tolist()
-    reference_top10 = reference.topk(10).indices.tolist()
-    direct_top10 = direct.topk(10).indices.tolist()
+    reference_top_k = reference.topk(args.top_k).indices.tolist()
+    direct_top_k = direct.topk(args.top_k).indices.tolist()
 
     print("\nDoğrudan C görüntü yolu ile torchvision/PyTorch karşılaştırması:")
     print(f"maksimum mutlak hata: {difference.max().item():.9g}")
@@ -75,21 +83,22 @@ def main() -> None:
     print(f"maksimum bağıl hata: {relative.max().item():.9g}")
     print(f"top-1 aynı mı: {reference.argmax().item() == direct.argmax().item()}")
     print(f"top-5 aynı sırada mı: {reference_top5 == direct_top5}")
-    print(f"top-10 aynı sırada mı: {reference_top10 == direct_top10}")
-    print("PyTorch top-5:", [weights.meta["categories"][index] for index in reference_top5])
-    print("C doğrudan görüntü top-5:", [weights.meta["categories"][index] for index in direct_top5])
-    print("\nPyTorch ve C doğrudan görüntü top-10 olasılıkları:")
-    print(f"{'Sıra':>4}  {'PyTorch sınıfı':<30} {'PyTorch':>10}  "
-          f"{'C sınıfı':<30} {'C':>10}")
-    for rank in range(10):
-        reference_index = reference_top10[rank]
-        direct_index = direct_top10[rank]
+    print(
+        f"top-{args.top_k} aynı sırada mı: "
+        f"{reference_top_k == direct_top_k}"
+    )
+    print(f"\nPyTorch ve C doğrudan görüntü top-{args.top_k} olasılıkları:")
+    print(f"{'Sıra':>4}  {'PyTorch sınıfı':<30} {'PyTorch':>12}  "
+          f"{'C sınıfı':<30} {'C':>12}")
+    for rank in range(args.top_k):
+        reference_index = reference_top_k[rank]
+        direct_index = direct_top_k[rank]
         print(
             f"{rank + 1:>4}  "
             f"{weights.meta['categories'][reference_index]:<30} "
-            f"{reference_probabilities[reference_index].item():>9.4%}  "
+            f"{reference_probabilities[reference_index].item():>12.6%}  "
             f"{weights.meta['categories'][direct_index]:<30} "
-            f"{direct_probabilities[direct_index].item():>9.4%}"
+            f"{direct_probabilities[direct_index].item():>12.6%}"
         )
 
 
